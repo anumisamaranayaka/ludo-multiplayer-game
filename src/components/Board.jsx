@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import  { useEffect, useMemo, useState } from 'react';
 import { database } from '../firebase';
 import { ref, update } from 'firebase/database';
 import './Board.css';
