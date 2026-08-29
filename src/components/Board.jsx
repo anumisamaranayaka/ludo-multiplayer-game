@@ -1,4 +1,4 @@
-import  { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { database } from '../firebase';
 import { ref, update } from 'firebase/database';
 import './Board.css';
@@ -6,17 +6,14 @@ import './Board.css';
 const COLORS = ['green', 'yellow', 'blue', 'red'];
 
 const COLOR_META = {
-  green: { label: 'Green', hex: '#22c55e', start: 0 },
-  yellow: { label: 'Yellow', hex: '#facc15', start: 13 },
-  blue: { label: 'Blue', hex: '#3b82f6', start: 26 },
-  red: { label: 'Red', hex: '#ef4444', start: 39 },
+  green: { label: 'Green', hex: '#22c55e', start: 1 },
+  yellow: { label: 'Yellow', hex: '#facc15', start: 14 },
+  blue: { label: 'Blue', hex: '#3b82f6', start: 27 },
+  red: { label: 'Red', hex: '#ef4444', start: 40 },
 };
 
-// Exactly 52 physical shared-track cells.
-// Relative positions 1-51 are shared-track movement. Position 52 enters
-// the FIRST coloured home tile. This keeps every dice step exactly one tile.
 const MAIN_PATH = [
-  [6, 1], [6, 2], [6, 3], [6, 4], [6, 5],
+  [6, 0], [6, 1], [6, 2], [6, 3], [6, 4], [6, 5],
   [5, 6], [4, 6], [3, 6], [2, 6], [1, 6], [0, 6],
   [0, 7],
   [0, 8], [1, 8], [2, 8], [3, 8], [4, 8], [5, 8],
@@ -37,17 +34,22 @@ const YARD_POSITIONS = {
   blue: [[10, 10], [10, 13], [13, 10], [13, 13]],
 };
 
-// Relative positions 52-56 are the five coloured home tiles.
-// 57 is the centre/home. The shared-track path has exactly 52 cells, so
-// there is no extra physical tile that can make tokens appear to reverse.
 const HOME_PATHS = {
+  // Green: Left to Right (Row 7, Col 1 to 5)
   green: [[7, 1], [7, 2], [7, 3], [7, 4], [7, 5]],
-  yellow: [[5, 7], [4, 7], [3, 7], [2, 7], [1, 7]],
+
+  // Yellow: Top to Bottom (Col 7, Row 1 to 5)
+  yellow: [[1, 7], [2, 7], [3, 7], [4, 7], [5, 7]],
+
+  // Blue: Right to Left (Row 7, Col 13 to 9)
   blue: [[7, 13], [7, 12], [7, 11], [7, 10], [7, 9]],
-  red: [[9, 7], [10, 7], [11, 7], [12, 7], [13, 7]],
+
+  // Red: Bottom to Top (Col 7, Row 13 to 9)
+  red: [[13, 7], [12, 7], [11, 7], [10, 7], [9, 7]],
 };
 
-const SAFE_GLOBAL_INDEXES = new Set([0, 8, 13, 21, 26, 34, 39, 47]);
+const SAFE_GLOBAL_INDEXES = new Set([1, 14, 22, 27, 40, 48]);
+const SPECIAL_CELLS = new Set([9, 35]);
 
 function colorClass(color) {
   return `color-${color}`;
@@ -72,23 +74,21 @@ function getCoordinateForToken(color, relativePosition, tokenIndex) {
 }
 
 function getCellType(row, col) {
-  // Four 6x6 yards.
   if (row < 6 && col < 6) return 'yard-green';
   if (row < 6 && col > 8) return 'yard-yellow';
   if (row > 8 && col < 6) return 'yard-red';
   if (row > 8 && col > 8) return 'yard-blue';
 
-  // Centre.
   if (row === 7 && col === 7) return 'center-middle';
   if (HOME_PATHS.green.some(([r, c]) => r === row && c === col)) return 'home-green';
   if (HOME_PATHS.yellow.some(([r, c]) => r === row && c === col)) return 'home-yellow';
   if (HOME_PATHS.blue.some(([r, c]) => r === row && c === col)) return 'home-blue';
   if (HOME_PATHS.red.some(([r, c]) => r === row && c === col)) return 'home-red';
 
-  // Shared path cells.
   const pathIndex = MAIN_PATH.findIndex(([r, c]) => r === row && c === col);
   if (pathIndex !== -1) {
-    if ([0, 13, 26, 39].includes(pathIndex)) return 'path-start';
+    if ([1, 14, 27, 40].includes(pathIndex)) return 'path-start';
+    if (SPECIAL_CELLS.has(pathIndex)) return 'path-special'; // Highlights Special Surprise Cells
     if (SAFE_GLOBAL_INDEXES.has(pathIndex)) return 'path-safe';
     return 'path-white';
   }
@@ -109,6 +109,7 @@ export default function Board({
   const [hasRolled, setHasRolled] = useState(false);
   const [message, setMessage] = useState('');
   const [movingToken, setMovingToken] = useState(null);
+  const [animatingSurprise, setAnimatingSurprise] = useState(false);
 
   const isMyTurn = currentPlayerKey === currentTurn;
   const me = players[currentPlayerKey];
@@ -138,7 +139,7 @@ export default function Board({
   const isSafePosition = (color, relativePosition) => {
     if (relativePosition < 1 || relativePosition > 51) return false;
     const global = getGlobalIndex(color, relativePosition);
-    return global !== null && SAFE_GLOBAL_INDEXES.has(global);
+    return global !== null && (SAFE_GLOBAL_INDEXES.has(global) || SPECIAL_CELLS.has(global));
   };
 
   const getLegalMoves = () => {
@@ -189,7 +190,6 @@ export default function Board({
           diceValue: finalDice,
         }).catch((error) => console.error('Dice update failed:', error));
 
-        // If no legal move exists, skip automatically after a short delay.
         const possibleMoves = (me.tokens || [])
           .map((pos) => {
             if (pos === 57) return false;
@@ -222,16 +222,76 @@ export default function Board({
     const dice = Number(diceValue);
     const oldTokens = [...player.tokens];
     const oldPosition = oldTokens[tokenIndex];
-    const newPosition = oldPosition === 0 ? 1 : oldPosition + dice;
+    let newPosition = oldPosition === 0 ? 1 : oldPosition + dice;
 
     if (newPosition > 57) return;
 
     setMovingToken(tokenIndex);
-
     const newTokens = [...oldTokens];
     newTokens[tokenIndex] = newPosition;
 
-    // Capture only on the shared path, never in a safe square.
+    let extraTurnGrant = dice === 6;
+    let surpriseMsg = '';
+    let swapUpdate = null;
+
+    // Check Special Surprise Cell Logic
+    if (newPosition >= 1 && newPosition <= 51) {
+      const landingGlobal = getGlobalIndex(player.color, newPosition);
+
+      if (SPECIAL_CELLS.has(landingGlobal)) {
+        setAnimatingSurprise(true);
+        const surprises = ['FORWARD', 'BACKWARD', 'EXTRA_ROLL', 'SWAP'];
+        const chosenSurprise = surprises[Math.floor(Math.random() * surprises.length)];
+
+        if (chosenSurprise === 'FORWARD') {
+          const steps = Math.floor(Math.random() * 3) + 2; // Jump 2 to 4 steps forward
+          newPosition = Math.min(57, newPosition + steps);
+          newTokens[tokenIndex] = newPosition;
+          surpriseMsg = `✨ Surprise! Moved ${steps} steps forward!`;
+        } else if (chosenSurprise === 'BACKWARD') {
+          const steps = Math.floor(Math.random() * 3) + 1; // Move 1 to 3 steps backward
+          newPosition = Math.max(1, newPosition - steps);
+          newTokens[tokenIndex] = newPosition;
+          surpriseMsg = `🎁 Surprise! Moved ${steps} steps back!`;
+        } else if (chosenSurprise === 'EXTRA_ROLL') {
+          extraTurnGrant = true;
+          surpriseMsg = `🎲 Surprise! You got an EXTRA ROLL!`;
+        } else if (chosenSurprise === 'SWAP') {
+          // Swap positions with an active opponent token on track
+          const enemiesOnTrack = [];
+          Object.entries(players).forEach(([eKey, enemy]) => {
+            if (eKey !== currentPlayerKey && enemy?.tokens) {
+              enemy.tokens.forEach((ePos, eIdx) => {
+                if (ePos >= 1 && ePos <= 51) {
+                  enemiesOnTrack.push({ enemyKey: eKey, tokenIndex: eIdx, pos: ePos });
+                }
+              });
+            }
+          });
+
+          if (enemiesOnTrack.length > 0) {
+            const targetEnemy = enemiesOnTrack[Math.floor(Math.random() * enemiesOnTrack.length)];
+            const tempPos = newPosition;
+            newPosition = targetEnemy.pos;
+            newTokens[tokenIndex] = newPosition;
+
+            const updatedEnemyTokens = [...players[targetEnemy.enemyKey].tokens];
+            updatedEnemyTokens[targetEnemy.tokenIndex] = tempPos;
+
+            swapUpdate = {
+              enemyKey: targetEnemy.enemyKey,
+              tokens: updatedEnemyTokens,
+            };
+            surpriseMsg = `🔄 Surprise! Swapped positions with opponent!`;
+          } else {
+            extraTurnGrant = true;
+            surpriseMsg = `🎲 Surprise! Extra turn awarded!`;
+          }
+        }
+      }
+    }
+
+    // Capture Mechanics (Skip if landed on Safe/Special)
     let captured = null;
     if (newPosition >= 1 && newPosition <= 51 && !isSafePosition(player.color, newPosition)) {
       const landingGlobal = getGlobalIndex(player.color, newPosition);
@@ -261,6 +321,12 @@ export default function Board({
         tokens: newTokens,
       });
 
+      if (swapUpdate) {
+        await update(ref(database, `rooms/${roomCode}/players/${swapUpdate.enemyKey}`), {
+          tokens: swapUpdate.tokens,
+        });
+      }
+
       if (captured) {
         await update(ref(database, `rooms/${roomCode}/players/${captured.enemyKey}`), {
           tokens: captured.enemyTokens,
@@ -280,11 +346,14 @@ export default function Board({
         return;
       }
 
-      // 6 or capture = extra turn.
-      const extraTurn = dice === 6 || Boolean(captured);
+      const extraTurn = extraTurnGrant || Boolean(captured);
       setHasRolled(false);
       setMovingToken(null);
-      setMessage(captured ? '💥 Token captured! Extra turn.' : '');
+      setTimeout(() => setAnimatingSurprise(false), 1000);
+
+      setMessage(
+        surpriseMsg || (captured ? '💥 Token captured! Extra turn.' : '')
+      );
 
       await update(ref(database, `rooms/${roomCode}`), {
         currentTurn: extraTurn ? currentPlayerKey : nextPlayerKey(),
@@ -294,6 +363,7 @@ export default function Board({
       console.error('Move failed:', error);
       setMessage('Move failed. Please try again.');
       setMovingToken(null);
+      setAnimatingSurprise(false);
     }
   };
 
@@ -340,135 +410,142 @@ export default function Board({
     return result;
   };
 
-  if (players[currentPlayerKey] && Object.values(players).some((p) => p?.tokens?.some((x) => x > 0))) {
-    // Normal play; this condition intentionally has no side effects.
-  }
-
   return (
     <div className="game-board-container">
-      <div className="board-header">
-        <div>
-          <div className="game-title-small">🎲 LUDO ARENA</div>
-          <div className="turn-subtitle">
-            {isMyTurn ? 'Your turn' : `${currentTurnPlayer?.name || 'Player'}'s turn`}
-          </div>
-        </div>
-        <span className="room-badge">ROOM {roomCode}</span>
-      </div>
-
-      <div className="player-strip">
-        {playerKeys.map((key) => {
-          const player = players[key];
-          const active = key === currentTurn;
-          const mine = key === currentPlayerKey;
-
-          return (
-            <div
-              key={key}
-              className={`mini-player-card ${active ? 'active-turn' : ''} ${mine ? 'is-me' : ''}`}
-            >
-              <span className={`player-dot ${colorClass(player.color)}`} />
-              <span className="mini-player-name">
-                {player.name || key}
-                {mine ? ' • You' : ''}
-              </span>
-              {active && <span className="turn-dot">●</span>}
+      {/* Left Control Panel */}
+      <div className="left-panel">
+        <div className="board-header">
+          <div>
+            <div className="game-title-small">🎲 LUDO ARENA</div>
+            <div className="turn-subtitle">
+              {isMyTurn ? 'Your turn' : `${currentTurnPlayer?.name || 'Player'}'s turn`}
             </div>
-          );
-        })}
-      </div>
+          </div>
+          <span className="room-badge">ROOM {roomCode}</span>
+        </div>
 
-      <div className="game-status-banner">
-        <span className={isMyTurn ? 'status-your-turn' : 'status-waiting'}>
-          {isMyTurn
-            ? hasRolled
-              ? `🎯 Choose a highlighted token • Dice ${diceValue}`
-              : '🎲 Roll the dice'
-            : `⏳ Waiting for ${currentTurnPlayer?.name || currentTurn}`}
-        </span>
-        {message && <span className="game-message">{message}</span>}
-      </div>
-
-      <div className="ludo-board-wrapper">
-        <div className="ludo-board" aria-label="Ludo board">
-          {Array.from({ length: 225 }).map((_, index) => {
-            const row = Math.floor(index / 15);
-            const col = index % 15;
-            const type = getCellType(row, col);
-            const cellTokens = tokensOnCell(row, col);
-
-            const isStartCell =
-              type === 'path-start';
+        <div className="player-strip">
+          {playerKeys.map((key) => {
+            const player = players[key];
+            const active = key === currentTurn;
+            const mine = key === currentPlayerKey;
 
             return (
-              <div key={index} className={`cell ${type}`}>
-                {isStartCell && <span className="start-mark">◆</span>}
-
-                {cellTokens.map((token) => {
-                  const mine = token.playerKey === currentPlayerKey;
-                  const canMove =
-                    mine &&
-                    isMyTurn &&
-                    hasRolled &&
-                    legalIndexes.has(token.tokenIndex);
-
-                  return (
-                    <button
-                      key={`${token.playerKey}-${token.tokenIndex}`}
-                      type="button"
-                      className={`token-pawn ${colorClass(token.color)} ${
-                        canMove ? 'movable-token' : ''
-                      } ${movingToken === token.tokenIndex ? 'moving-token' : ''}`}
-                      onClick={() => handleTokenClick(token.playerKey, token.tokenIndex)}
-                      disabled={!canMove}
-                      title={canMove ? 'Move this token' : token.name}
-                      aria-label={`${token.name} ${token.tokenIndex + 1}`}
-                    >
-                      <span className="token-shine" />
-                    </button>
-                  );
-                })}
+              <div
+                key={key}
+                className={`mini-player-card ${active ? 'active-turn' : ''} ${mine ? 'is-me' : ''}`}
+              >
+                <span className={`player-dot ${colorClass(player.color)}`} />
+                <span className="mini-player-name">
+                  {player.name || key}
+                  {mine ? ' • You' : ''}
+                </span>
+                {active && <span className="turn-dot">●</span>}
               </div>
             );
           })}
+        </div>
 
-          <div className="center-home">
-            <div className="center-triangle green-triangle" />
-            <div className="center-triangle yellow-triangle" />
-            <div className="center-triangle blue-triangle" />
-            <div className="center-triangle red-triangle" />
-            <div className="home-badge">HOME</div>
+        <div className="game-status-banner">
+          <span className={isMyTurn ? 'status-your-turn' : 'status-waiting'}>
+            {isMyTurn
+              ? hasRolled
+                ? `🎯 Choose a highlighted token • Dice ${diceValue}`
+                : '🎲 Roll the dice'
+              : `⏳ Waiting for ${currentTurnPlayer?.name || currentTurn}`}
+          </span>
+          {message && <span className="game-message">{message}</span>}
+        </div>
+
+        <div className="board-bottom">
+          <div className={`dice-box ${isRolling ? 'rolling-3d' : ''}`}>
+            {displayDice ? displayDice : '–'}
+          </div>
+
+          <button
+            type="button"
+            className="dice-btn"
+            onClick={rollDice}
+            disabled={isRolling || !isMyTurn || hasRolled}
+          >
+            {isRolling
+              ? 'Rolling…'
+              : hasRolled
+                ? 'Choose Token'
+                : isMyTurn
+                  ? 'ROLL DICE 🎲'
+                  : 'WAIT FOR TURN'}
+          </button>
+        </div>
+
+        <div className="board-help">
+          <span>⭐ Safe cells cannot be captured</span>
+          <span>•</span>
+          <span>✨ Special cells grant surprises</span>
+          <span>•</span>
+          <span>6 gets a bonus turn</span>
+        </div>
+      </div>
+
+      {/* Right Board Wrapper */}
+      <div className="right-panel">
+        <div className="ludo-board-wrapper">
+          <div className="ludo-board" aria-label="Ludo board">
+            {Array.from({ length: 225 }).map((_, index) => {
+              const row = Math.floor(index / 15);
+              const col = index % 15;
+              const type = getCellType(row, col);
+              const cellTokens = tokensOnCell(row, col);
+
+              const isStartCell = type === 'path-start';
+              const isSpecialCell = type === 'path-special';
+
+              return (
+                <div key={index} className={`cell ${type}`}>
+                  {isStartCell && <span className="start-mark">◆</span>}
+                  {isSpecialCell && <span className="special-mark">✨</span>}
+
+                  {cellTokens.map((token) => {
+                    const mine = token.playerKey === currentPlayerKey;
+                    const canMove =
+                      mine &&
+                      isMyTurn &&
+                      hasRolled &&
+                      legalIndexes.has(token.tokenIndex);
+
+                    const isMoving = movingToken === token.tokenIndex && mine;
+
+                    return (
+                      <button
+                        key={`${token.playerKey}-${token.tokenIndex}`}
+                        type="button"
+                        className={`token-pawn ${colorClass(token.color)} ${
+                          canMove ? 'movable-token' : ''
+                        } ${isMoving ? 'moving-token' : ''} ${
+                          isMoving && animatingSurprise ? 'surprise-bounce' : ''
+                        }`}
+                        onClick={() => handleTokenClick(token.playerKey, token.tokenIndex)}
+                        disabled={!canMove}
+                        title={canMove ? 'Move this token' : token.name}
+                        aria-label={`${token.name} ${token.tokenIndex + 1}`}
+                      >
+                        <span className="token-shine" />
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })}
+
+            <div className="center-home">
+              <div className="center-triangle green-triangle" />
+              <div className="center-triangle yellow-triangle" />
+              <div className="center-triangle blue-triangle" />
+              <div className="center-triangle red-triangle" />
+              <div className="home-badge">HOME</div>
+            </div>
           </div>
         </div>
-      </div>
-
-      <div className="board-bottom">
-        <div className={`dice-box ${isRolling ? 'rolling-3d' : ''}`}>
-          {displayDice ? displayDice : '–'}
-        </div>
-
-        <button
-          type="button"
-          className="dice-btn"
-          onClick={rollDice}
-          disabled={isRolling || !isMyTurn || hasRolled}
-        >
-          {isRolling
-            ? 'Rolling…'
-            : hasRolled
-              ? 'Choose Token'
-              : isMyTurn
-                ? 'ROLL DICE 🎲'
-                : 'WAIT FOR TURN'}
-        </button>
-      </div>
-
-      <div className="board-help">
-        <span>⭐ Safe cells cannot be captured</span>
-        <span>•</span>
-        <span>6 gets a bonus turn</span>
-        <span>•</span>
-        <span>Capture gets a bonus turn</span>
       </div>
 
       {players[currentPlayerKey]?.tokens?.every((pos) => pos === 57) && (
@@ -482,7 +559,6 @@ export default function Board({
         </div>
       )}
 
-      {/* Global winner overlay is controlled by App through room status. */}
       {Object.keys(players).length === 0 && (
         <div className="empty-state">Waiting for players…</div>
       )}
