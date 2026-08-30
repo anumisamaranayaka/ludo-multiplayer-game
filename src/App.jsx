@@ -308,7 +308,7 @@ function App() {
               <input
                 type="text"
                 maxLength={18}
-                placeholder="e.g. Anumi"
+                placeholder="Your Name"
                 value={playerName}
                 onChange={(e) => setPlayerName(e.target.value)}
                 className="input-field"
